@@ -1,15 +1,19 @@
 import { useStore } from 'zustand';
+import { STORAGE_INDEX_KEY } from '../model/constants';
 import { memoryStorage, type StorageLike } from './persistence';
 import { createAppStore, type AppState } from './store';
 
 function browserStorage(): StorageLike {
   try {
-    const probe = '__boxline_probe__';
-    window.localStorage.setItem(probe, probe);
-    window.localStorage.removeItem(probe);
-    return window.localStorage;
-  } catch {
-    return memoryStorage();
+    // A full store can still be read. A write probe would hide all saved pages.
+    const storage = window.localStorage;
+    storage.getItem(STORAGE_INDEX_KEY);
+    return storage;
+  } catch (error) {
+    // The store keeps unsaved drafts in memory and warns the user on failed writes.
+    const storage = memoryStorage();
+    storage.setItem = () => { throw error; };
+    return storage;
   }
 }
 
@@ -19,7 +23,7 @@ export function useApp<T>(selector: (s: AppState) => T): T {
   return useStore(appStore, selector);
 }
 
-// Nothing is lost to a refresh or a closed tab: write the pending change on the way out.
+// Try to flush pending changes when the tab is hidden or closed.
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => appStore.getState().flush());
   document.addEventListener('visibilitychange', () => {

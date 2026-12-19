@@ -163,6 +163,11 @@ describe('helpers', () => {
     expect(min).toEqual({ x: 0, y: 0, w: 40, h: 30 });
   });
 
+  it('keeps a Shift-resized shape square even at the minimum size', () => {
+    const r = resizeRect(box(), 'nw', 250, 150, { w: 40, h: 30 }, true);
+    expect(r).toEqual({ x: 260, y: 160, w: 40, h: 40 });
+  });
+
   it('finds the table cell under a point', () => {
     const t = box({ type: 'table', x: 0, y: 0, w: 200, h: 30 + 3 * 28, cells: [['', ''], ['', ''], ['', '']] });
     expect(tablePartAt(t, { x: 10, y: 10 })).toEqual({ kind: 'title' });

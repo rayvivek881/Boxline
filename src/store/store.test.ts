@@ -109,4 +109,64 @@ describe('store', () => {
     store.getState().flush();
     expect(store.getState().saveError).toMatch(/storage is full/);
   });
+
+  it('keeps unsaved edits across page switches and retries them after space is freed', () => {
+    const store = createAppStore(storage);
+    const first = store.getState().activeId;
+    store.getState().newPage();
+    const second = store.getState().activeId;
+    const setItem = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key === storagePageKey(second)) throw new DOMException('full', 'QuotaExceededError');
+      setItem(key, value);
+    };
+    const box = makeComponent('box', 10, 20);
+    store.getState().commit(addComponent(store.getState().page, box));
+    store.getState().switchPage(first);
+    store.getState().flush();
+    expect(store.getState().saveError).toMatch(/storage is full/);
+    store.getState().switchPage(second);
+    expect(store.getState().page.components).toEqual([box]);
+    store.getState().switchPage(first);
+    storage.setItem = setItem;
+    store.getState().deletePage(first);
+    expect(store.getState().saveError).toBeNull();
+    expect(createAppStore(storage).getState().page.components).toEqual([box]);
+  });
+
+  it('does not overwrite newer work when an idle tab flushes on close', () => {
+    const idle = createAppStore(storage);
+    const writer = createAppStore(storage).getState();
+    const box = makeComponent('box', 0, 0);
+    writer.commit(addComponent(writer.page, box));
+    writer.flush();
+    idle.getState().flush();
+    expect(createAppStore(storage).getState().page.components).toEqual([box]);
+  });
+
+  it('keeps the drawing and undo history when deletion is refused', () => {
+    const store = createAppStore(storage);
+    const state = store.getState();
+    const box = makeComponent('box', 0, 0);
+    state.commit(addComponent(state.page, box));
+    storage.removeItem = () => { throw new DOMException('blocked', 'SecurityError'); };
+    state.deletePage(state.activeId);
+    expect(store.getState().saveError).toMatch(/could not delete/);
+    expect(store.getState().page.components).toEqual([box]);
+    state.undo();
+    expect(store.getState().page.components).toEqual([]);
+  });
+
+  it('reports an initial save failure and never revives a deleted unsaved page', () => {
+    const setItem = storage.setItem;
+    storage.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+    const store = createAppStore(storage);
+    expect(store.getState().saveError).toMatch(/storage is full/);
+    const id = store.getState().activeId;
+    store.getState().deletePage(id);
+    storage.setItem = setItem;
+    store.getState().flush();
+    expect(storage.getItem(storagePageKey(id))).toBeNull();
+    expect(createAppStore(storage).getState().activeId).toBe(store.getState().activeId);
+  });
 });

@@ -427,15 +427,13 @@ export function resizeRect(
 ): Rect {
   const west = corner === 'nw' || corner === 'sw';
   const north = corner === 'nw' || corner === 'ne';
-  let w = west ? orig.w - dx : orig.w + dx;
-  let h = north ? orig.h - dy : orig.h + dy;
+  let w = Math.max(min.w, west ? orig.w - dx : orig.w + dx);
+  let h = Math.max(min.h, north ? orig.h - dy : orig.h + dy);
   if (square) {
     const s = Math.max(w, h);
     w = s;
     h = s;
   }
-  w = Math.max(min.w, w);
-  h = Math.max(min.h, h);
   return {
     x: west ? orig.x + orig.w - w : orig.x,
     y: north ? orig.y + orig.h - h : orig.y,

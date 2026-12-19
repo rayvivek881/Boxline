@@ -40,7 +40,7 @@ export interface AppState {
   switchPage(id: string): void;
   renamePage(id: string, name: string): void;
   deletePage(id: string): void;
-  /** Write the active page now instead of after the debounce. */
+  /** Write pending changes now, including failed saves from other pages. */
   flush(): void;
 }
 
@@ -65,6 +65,9 @@ export function createAppStore(storage: StorageLike): AppStore {
   const stacks = new Map<string, Page[]>();
   let gestureBase: Page | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  // Keep the latest version of each changed page until its write succeeds.
+  const pending = new Map<string, Page>();
+  let indexDirty = false;
 
   let index = loadIndex(storage);
   let activeId: string;
@@ -73,15 +76,12 @@ export function createAppStore(storage: StorageLike): AppStore {
     activeId = newId();
     page = emptyPage('Untitled');
     index = [{ id: activeId, name: page.name }];
-    try {
-      savePage(storage, activeId, page);
-      saveIndex(storage, index);
-    } catch {
-      /* reported on the next save attempt */
-    }
+    pending.set(activeId, page);
+    indexDirty = true;
   } else {
     activeId = index[0].id;
-    page = loadPage(storage, activeId) ?? emptyPage(index[0].name);
+    const saved = loadPage(storage, activeId);
+    page = saved ? { ...saved, name: index[0].name } : emptyPage(index[0].name);
   }
 
   const store = createStore<AppState>()((set, get) => {
@@ -110,19 +110,29 @@ export function createAppStore(storage: StorageLike): AppStore {
         clearTimeout(saveTimer);
         saveTimer = null;
       }
-      const s = get();
-      try {
-        savePage(storage, s.activeId, s.page);
-        saveIndex(storage, s.index);
-        if (s.saveError) set({ saveError: null });
-      } catch (e) {
-        set({ saveError: describeSaveError(e) });
+      let saveError: string | null = null;
+      for (const [id, draft] of pending) {
+        try {
+          savePage(storage, id, draft);
+          pending.delete(id);
+        } catch (e) {
+          saveError = describeSaveError(e);
+        }
       }
+      if (indexDirty) {
+        try {
+          saveIndex(storage, get().index);
+          indexDirty = false;
+        } catch (e) {
+          saveError = describeSaveError(e);
+        }
+      }
+      if (get().saveError !== saveError) set({ saveError });
     };
 
     const loadInto = (id: string) => {
       const meta = get().index.find((m) => m.id === id);
-      const p = loadPage(storage, id) ?? emptyPage(meta?.name ?? 'Untitled');
+      const p = pending.get(id) ?? loadPage(storage, id) ?? emptyPage(meta?.name ?? 'Untitled');
       gestureBase = null;
       set({
         activeId: id,
@@ -198,15 +208,10 @@ export function createAppStore(storage: StorageLike): AppStore {
       },
 
       newPage() {
-        writeNow();
         const id = newId();
         const p = emptyPage(uniqueName(get().index));
+        pending.set(id, p);
         set({ index: [{ id, name: p.name }, ...get().index] });
-        try {
-          savePage(storage, id, p);
-        } catch (e) {
-          set({ saveError: describeSaveError(e) });
-        }
         loadInto(id);
         writeNow();
       },
@@ -224,33 +229,33 @@ export function createAppStore(storage: StorageLike): AppStore {
         if (id === s.activeId) {
           set({ page: { ...get().page, name: clean } });
         } else {
-          const p = loadPage(storage, id);
-          if (p) {
-            try {
-              savePage(storage, id, { ...p, name: clean });
-            } catch (e) {
-              set({ saveError: describeSaveError(e) });
-            }
-          }
+          const p = pending.get(id) ?? loadPage(storage, id);
+          if (p) pending.set(id, { ...p, name: clean });
         }
         writeNow();
       },
 
       deletePage(id) {
         const s = get();
+        try {
+          removePage(storage, id);
+        } catch {
+          set({ saveError: 'The browser could not delete this page.' });
+          return;
+        }
         stacks.delete(id);
-        removePage(storage, id);
+        pending.delete(id);
         const rest = s.index.filter((m) => m.id !== id);
         if (id !== s.activeId) {
           set({ index: rest });
           writeNow();
           return;
         }
-        if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = null;
+        gestureBase = null;
         if (rest.length === 0) {
           const nid = newId();
           const p = emptyPage('Untitled');
+          pending.set(nid, p);
           set({ index: [{ id: nid, name: p.name }], activeId: nid, page: p, selection: null, undoCount: 0 });
         } else {
           set({ index: rest });
@@ -265,13 +270,16 @@ export function createAppStore(storage: StorageLike): AppStore {
     };
   });
 
-  // Every change to the active page or the page list is written back, debounced.
+  // Switching pages loads a snapshot. Only edits should schedule a write.
   store.subscribe((s, prev) => {
-    if (s.page === prev.page && s.index === prev.index) return;
-    if (s.activeId !== prev.activeId) return; // a page switch already wrote what it needed
+    const edited = s.activeId === prev.activeId && s.page !== prev.page;
+    if (!edited && s.index === prev.index) return;
+    if (edited) pending.set(s.activeId, s.page);
+    if (s.index !== prev.index) indexDirty = true;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => store.getState().flush(), SAVE_DEBOUNCE_MS);
   });
 
+  if (indexDirty) store.getState().flush();
   return store;
 }

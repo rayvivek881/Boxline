@@ -323,16 +323,8 @@ export function Canvas({ sidebarOpen, onOpenSidebar, theme, onToggleTheme }: Pro
 
   /** Releasing anywhere over a component attaches to the nearest side: no pixel-hunting. */
   const dropTarget = (p: Point, exclude: string): Target | null => {
-    const comps = appStore.getState().page.components;
-    const band = SIDE_BAND_PX / vpRef.current.zoom;
-    for (let i = comps.length - 1; i >= 0; i--) {
-      const c = comps[i];
-      if (c.id === exclude) continue;
-      if (p.x >= c.x - band && p.x <= c.x + c.w + band && p.y >= c.y - band && p.y <= c.y + c.h + band) {
-        return { componentId: c.id, ...classifySide(c, p) };
-      }
-    }
-    return null;
+    const hit = hitTest(p, exclude);
+    return hit ? { componentId: hit.c.id, ...classifySide(hit.c, p) } : null;
   };
 
   const hitConnection = (p: Point): Routed | null => {
@@ -816,9 +808,14 @@ export function Canvas({ sidebarOpen, onOpenSidebar, theme, onToggleTheme }: Pro
       }
       return;
     }
+    // Editing or deleting a drag target mid-gesture would invalidate the undo snapshot.
+    if (dragRef.current) {
+      if (e.key === 'Escape') finishDrag(true);
+      if (e.key === 'Backspace' || (mod && e.key.toLowerCase() === 'z')) e.preventDefault();
+      return;
+    }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'z') {
       e.preventDefault();
-      if (dragRef.current) return;
       st.undo();
       return;
     }
